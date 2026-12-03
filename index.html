@@ -106,7 +106,7 @@ label{display:block;font-size:14px;color:var(--sub);margin:10px 0 4px}
 <div id="toast"></div>
 <script>
 'use strict';
-const VER='0.13';
+const VER='0.14';
 const ICON_V='11';
 const STANDALONE=(()=>{try{return matchMedia('(display-mode: standalone)').matches||navigator.standalone===true}catch(e){return false}})();
 let instEv=null;window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();instEv=e});
@@ -210,6 +210,11 @@ function bar(){const b=$('#bar');if(!cfg.tok){b.className='err';b.textContent='�
 /* ---------- 계산 ---------- */
 function lotsOf(D,iid){return Object.entries(D.lots).filter(([k,l])=>l.i===iid).map(([k,l])=>Object.assign({k},l)).sort((a,b)=>(a.o||0)-(b.o||0))}
 function sumL(ls){return ls.reduce((s,l)=>s+(+l.q||0),0)}
+/* 0.14 선입선출 찾기: 생산일자가 가장 빠른 것부터 (화면 순서만, 기록은 그대로) */
+function fifoLots(ls){return ls.map((l,i)=>[l,i]).sort((a,b)=>{const da=/^\d{8}$/.test(a[0].d||'')?a[0].d:'99999999',db=/^\d{8}$/.test(b[0].d||'')?b[0].d:'99999999';
+  const za=(+a[0].q||0)>0?0:1,zb=(+b[0].q||0)>0?0:1;return za-zb||(da<db?-1:da>db?1:a[1]-b[1])}).map(x=>x[0])}
+function fifoKey(D,it){let m='';lotsOf(D,it.k).forEach(l=>{if(/^\d{8}$/.test(l.d||'')&&(+l.q||0)>0&&(!m||l.d<m))m=l.d});return m}
+function fifoItems(D,its){return its.map((it,i)=>[it,fifoKey(D,it),i]).sort((a,b)=>a[1]&&b[1]?(a[1]<b[1]?-1:a[1]>b[1]?1:a[2]-b[2]):a[1]?-1:b[1]?1:a[2]-b[2]).map(x=>x[0])}
 function oldestK(ls){let o=null;ls.forEach(l=>{if(/^\d{8}$/.test(l.d||'')&&(+l.q||0)>0&&(!o||l.d<o.d))o=l});return o&&o.k}
 function itemsOf(D,cid){return Object.entries(D.items).filter(([k,it])=>it.c===cid).map(([k,it])=>Object.assign({k},it)).sort((a,b)=>(a.o||0)-(b.o||0))}
 function catName(D,cid){const c=D.cats.find(c=>c.id===cid);return c?c.name:'(분류 없음)'}
@@ -217,7 +222,7 @@ function matchItem(D,it,q){q=q.toLowerCase().replace(/\s/g,'');const hay=[it.cod
   return lotsOf(D,it.k).some(l=>String(l.d).includes(q)||String(fmtS(l.d)).includes(q)||String(l.n||'').replace(/\s/g,'').includes(q))}
 
 /* ---------- 화면 ---------- */
-function itemCard(D,it,q,showCat){const ls=lotsOf(D,it.k),ok=oldestK(ls),s=sumL(ls);
+function itemCard(D,it,q,showCat){const ls=q?fifoLots(lotsOf(D,it.k)):lotsOf(D,it.k),ok=oldestK(ls),s=sumL(ls);
   return `<div class="it${s?'':' zero'}" data-i="${esc(it.k)}"><div class="top"><span class="cd">${esc(it.code||'')}</span><span class="nm">${it.disc?'<span class="tag t-disc">단종</span>':''}${esc(it.name||'')}</span><span class="sum">${s?num(s):'없음'}</span></div>`+
    (whs(it)?`<div class="cn" style="color:#1f5f45;font-weight:700">${esc(whs(it))}</div>`:'')+(showCat?`<div class="cn">${esc(catName(D,it.c))}${it.g?' · '+esc(it.g):''}</div>`:'')+(it.note?`<div class="nt">${esc(it.note)}</div>`:'')+
    (ls.length?'<div class="lots">'+ls.map(l=>`<span class="lot${l.k===ok?' old':''}${q&&(String(l.d).includes(q)||fmtS(l.d).includes(q))?' hit':''}"><b>${esc(num(l.q))}</b>${l.d?' · '+esc(fmtS(l.d)):''}${l.n?' · '+esc(l.n):''}</span>`).join('')+'</div>':'')+'</div>'}
@@ -225,8 +230,8 @@ function render(){const m=$('#main');if(!cfg.tok){setup();return}
   const D=view(),q=$('#q').value.trim();let h='';
   if(!D.cats.length){h=`<div class="empty">아직 재고 기록이 없습니다.<br><br>${noFile||data?'':'불러오는 중입니다...<br><br>'}<button class="btn green" id="bSeed" style="width:100%">처음 자료 넣기 (창고 메모 사진에서 옮겨 적은 것)</button><div class="note">사진 15장에서 옮겨 적은 ${Object.keys(SEED.items).length}개 품목, ${Object.keys(SEED.lots).length}줄이 들어갑니다. 넣은 뒤에도 하나씩 고칠 수 있고, 모두 이력에 남습니다.</div></div>`;
     h+=footHtml();m.innerHTML=h;$('#bSeed').onclick=()=>needName(()=>{push({a:'seed'});toast('처음 자료를 넣었습니다')});bindFoot();bar();return}
-  if(q){const its=Object.entries(D.items).map(([k,it])=>Object.assign({k},it)).filter(it=>matchItem(D,it,q)).sort((a,b)=>(a.o||0)-(b.o||0));
-    h=`<div class="back"><h2>찾기: "${esc(q)}" ${its.length}개</h2><button class="btn gray sm" id="bQx">지우기</button></div>`+(its.length?its.map(it=>itemCard(D,it,q,true)).join(''):'<div class="empty">찾는 품목이 없습니다</div>');
+  if(q){const its=Object.entries(D.items).map(([k,it])=>Object.assign({k},it)).filter(it=>matchItem(D,it,q)).sort((a,b)=>(a.o||0)-(b.o||0));const fi=fifoItems(D,its);its.length=0;its.push(...fi);
+    h=`<div class="back"><h2>찾기: "${esc(q)}" ${its.length}개</h2><button class="btn gray sm" id="bQx">지우기</button></div><div class="note" style="margin:0 0 8px">먼저 들어온 것부터 (선입선출): 생산일자가 가장 빠른 품목·수량 줄이 맨 앞입니다. 생산일자가 없는 것은 뒤에 원래 순서대로 나옵니다.</div>`+(its.length?its.map(it=>itemCard(D,it,q,true)).join(''):'<div class="empty">찾는 품목이 없습니다</div>');
     m.innerHTML=h;$('#bQx').onclick=()=>{$('#q').value='';render()};bindItems();bar();return}
   const cat=nav.c&&D.cats.find(c=>c.id===nav.c);
   if(cat){const its=itemsOf(D,cat.id);let g=null;
