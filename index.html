@@ -105,8 +105,147 @@ label{display:block;font-size:14px;color:var(--sub);margin:10px 0 4px}
 <div id="sheet"><div class="box" id="sbox"></div></div>
 <div id="toast"></div>
 <script>
+/* 공통 관리자 잠금 (대표님 프로젝트 지침 43·44, 2026-12-09)
+   기준: 연차유급휴가계산기 Ver0.168·0.169·0.173
+   - 관리자 기능은 관리자 비밀번호를 두 번 넣어야 열림 (한 번 열면 그 창을 닫을 때까지 다시 묻지 않음)
+   - 틀린 횟수 1~10번, 잠금 시간 1~10분 드롭다운
+   - 지문으로 열기: 앱 안이면 window.AdmBio (안드로이드 BiometricPrompt), 브라우저면 WebAuthn 플랫폼 인증(지문·얼굴·Windows Hello)
+   - 기계 접근 차단: 비밀번호 시도 1초 5번 / 1분 30번, 일반 요청 1초 30번 / 1분 300번 → 그 기기 60분 막음
+   비밀번호는 어디에도 저장하지 않고 PBKDF2 지문(cfg={s,h,n,m,at})만 둡니다.
+
+   쓰는 법:
+   ADMLOCK.init({name:'창고 재고', ns:'ws', get:()=>cfg또는null, put:cfg=>저장(null이면 끔), toast:(t,ms)=>{}, shared:true})
+     shared  여러 사람이 함께 쓰는 프로그램이면 true (설정 창 안내 글만 달라짐)
+   await ADMLOCK.need('분류 지우기')  → true면 진행, false면 멈춤 (비밀번호를 안 정했으면 바로 true)
+   ADMLOCK.open()                     → 🔐 관리자 비밀번호 설정 창
+   ADMLOCK.hit()                      → 저장·올리기 같은 요청마다 부름. 기계 접근이면 false (그리고 막힘 화면)
+   ADMLOCK.rate(key,perSec,perMin)    → 막힌 남은 ms (0이면 통과)
+   ADMLOCK.W                          → '⚠' 표시 글자 */
+(function(root){
 'use strict';
-const VER='0.15';
+const A={W:'⚠',o:null};
+const css='.alk-bg{position:fixed;inset:0;z-index:2147483000;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;font-family:inherit}'+
+'.alk-bg.full{background:#1f3b57}.alk-box{background:#fff;color:#222;border-radius:14px;padding:18px;max-width:440px;width:92%;max-height:92vh;overflow:auto;font-size:16px;line-height:1.6;box-shadow:0 8px 30px rgba(0,0,0,.35);box-sizing:border-box}'+
+'.alk-box h3{margin:0 0 8px;font-size:19px}.alk-box label{display:block;margin-top:8px}.alk-box input[type=password],.alk-box input[type=text]{font-size:18px;width:100%;box-sizing:border-box;padding:8px;border:1px solid #bbb;border-radius:8px}'+
+'.alk-box select{font-size:17px;padding:4px}.alk-note{font-size:14px;color:#555;line-height:1.6}.alk-msg{min-height:24px;color:#c0392b;font-weight:700;margin-top:6px}'+
+'.alk-row{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}.alk-b{font-size:17px;padding:10px 14px;border:0;border-radius:9px;background:#2e7d32;color:#fff;cursor:pointer;flex:1}'+
+'.alk-b.g{background:#777}.alk-b.b{background:#2b5fa8}.alk-b:disabled{opacity:.5}.alk-top{display:flex;justify-content:flex-end;margin:-6px -6px 4px 0}.alk-x{font-size:15px;padding:6px 12px;border:0;border-radius:8px;background:#777;color:#fff;cursor:pointer}'+
+'.alk-warn{background:#fff3cd;border-radius:8px;padding:8px;font-size:14px;line-height:1.6;margin:6px 0}';
+function st(){if(document.getElementById('alk-css'))return;const s=document.createElement('style');s.id='alk-css';s.textContent=css;document.head.appendChild(s)}
+function K(k){return 'alk_'+A.o.ns+'_'+k}
+function lg(k,d){try{const v=localStorage.getItem(K(k));return v==null?d:JSON.parse(v)}catch(e){return d}}
+function ls(k,v){try{v==null?localStorage.removeItem(K(k)):localStorage.setItem(K(k),JSON.stringify(v))}catch(e){}}
+function sg(k){try{return sessionStorage.getItem(K(k))}catch(e){return null}}
+function ss(k,v){try{v==null?sessionStorage.removeItem(K(k)):sessionStorage.setItem(K(k),v)}catch(e){}}
+function toast(t,ms){try{A.o.toast?A.o.toast(t,ms||8000):console.log(t)}catch(e){}}
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+const b64=u=>{u=new Uint8Array(u);let s='';for(let i=0;i<u.length;i++)s+=String.fromCharCode(u[i]);return btoa(s)};
+const ub=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+const rnd=n=>crypto.getRandomValues(new Uint8Array(n));
+A.hash=async(pw,s)=>{const k=await crypto.subtle.importKey('raw',new TextEncoder().encode(pw),'PBKDF2',false,['deriveBits']);
+  return b64(await crypto.subtle.deriveBits({name:'PBKDF2',salt:ub(s),iterations:150000,hash:'SHA-256'},k,256))};
+A.cfg=()=>{try{const c=A.o.get();return c&&c.h&&c.s?c:null}catch(e){return null}};
+A.ok=()=>{const c=A.cfg();return !c||sg('unlk')===c.h};
+A.lock=()=>ss('unlk',null);
+
+/* 기계 접근: key마다 셈. 막힌 남은 ms */
+A.rate=function(key,ps,pm){ps=ps||5;pm=pm||30;const now=Date.now();let o=lg('rate_'+key,{})||{};
+  if((o.bot||0)>now)return o.bot-now;const t=(o.t||[]).filter(x=>now-x<60000);t.push(now);o.t=t.slice(-(pm+5));
+  if(t.filter(x=>now-x<1000).length>=ps||t.length>=pm){o.bot=now+3600000;o.t=[]}
+  ls('rate_'+key,o);return (o.bot||0)>now?o.bot-now:0};
+A.botLeft=()=>{const now=Date.now();let m=0;['pw','req'].forEach(k=>{const o=lg('rate_'+k,{})||{};m=Math.max(m,(o.bot||0)-now)});return Math.max(0,m)};
+A.failG=()=>lg('fail',{})||{};A.failS=f=>ls('fail',f);
+A.lockLeft=()=>Math.max(0,(A.failG().until||0)-Date.now(),A.botLeft());
+function botScreen(){st();if(document.getElementById('alk-bot'))return;const w=document.createElement('div');w.id='alk-bot';w.className='alk-bg full';
+  w.innerHTML='<div class="alk-box"><h3>⛔ 잠시 막혔습니다</h3><div>사람이 할 수 없는 빠르기(1초에 수십 번, 1분에 수백 번)로 요청이 들어와 기계 접근으로 보고 이 기기에서 <b>60분 동안</b> 막았습니다.</div><div class="alk-msg" id="alk-bt"></div></div>';
+  document.body.appendChild(w);const t=()=>{const L=A.botLeft();if(L<=0){clearInterval(i);w.remove();return}const s=Math.ceil(L/1000);w.querySelector('#alk-bt').textContent=Math.floor(s/60)+'분 '+(s%60)+'초 남음'};t();const i=setInterval(t,1000)}
+A.hit=function(){if(A.rate('req',30,300)>0){botScreen();return false}return true};
+A.botCheck=function(){if(A.botLeft()>0)botScreen()};
+
+/* 지문 */
+function br(){return root.AdmBio&&root.AdmBio.bioAsk?root.AdmBio:null}
+A.bioG=()=>lg('bio',null);A.bioS=v=>ls('bio',v);
+A.bioOn=()=>{const c=A.cfg(),b=A.bioG();return !!(c&&b&&b.h===c.h)};
+A.bioCan=async()=>{try{const b=br();if(b)return b.bioCan()===0;if(root.AdmBioNone)return false;
+  return !!(root.PublicKeyCredential&&PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable&&await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable())}catch(e){return false}};
+A.bioAsk=function(enroll){return new Promise(async res=>{const b=br(),nm=A.o.name+' 관리자 확인';
+  if(b){root.ADMLOCK_bio=(ok,m)=>{root.ADMLOCK_bio=null;res({ok:!!ok,m:m||''})};b.bioAsk(nm,enroll?'지문을 한 번 대 주시면 다음부터 지문으로 열립니다':'지문을 대 주세요');return}
+  try{if(enroll){const c=await navigator.credentials.create({publicKey:{challenge:rnd(32),rp:{name:A.o.name},user:{id:rnd(16),name:'admin',displayName:'관리자'},pubKeyCredParams:[{type:'public-key',alg:-7},{type:'public-key',alg:-257}],authenticatorSelection:{authenticatorAttachment:'platform',userVerification:'required',residentKey:'discouraged'},timeout:60000}});res({ok:!!c,cid:c&&b64(c.rawId)});return}
+    const g=A.bioG();const c=await navigator.credentials.get({publicKey:{challenge:rnd(32),allowCredentials:[{type:'public-key',id:ub(g.cid),transports:['internal']}],userVerification:'required',timeout:60000}});res({ok:!!c})}
+  catch(e){res({ok:false,m:e&&e.name==='NotAllowedError'?'cancel':String(e&&e.message||e)})}})};
+A.bioEnroll=async function(){const c=A.cfg();if(!c){toast('먼저 관리자 비밀번호를 정해 주세요');return false}
+  if(!(await A.bioCan())){toast('이 기기에서는 지문(또는 얼굴·Windows Hello)을 쓸 수 없습니다. 기기 설정에 지문을 먼저 등록해 주세요',10000);return false}
+  const r=await A.bioAsk(true);if(!r.ok){if(r.m!=='cancel')toast('지문 등록을 하지 못했습니다: '+(r.m||''),9000);return false}
+  A.bioS({h:c.h,cid:r.cid||'',at:new Date().toISOString(),app:!!br()});toast('✔ 이 기기에서 다음부터 지문으로 관리자 기능이 열립니다',9000);return true};
+
+function modal(html,full){st();const w=document.createElement('div');w.className='alk-bg'+(full?' full':'');w.innerHTML='<div class="alk-box">'+html+'</div>';document.body.appendChild(w);return w}
+function confirmBox(title,body,yes){return new Promise(r=>{const w=modal('<h3>'+title+'</h3><div>'+body+'</div><div class="alk-row"><button class="alk-b b" data-y>'+yes+'</button><button class="alk-b g" data-n>나중에</button></div>');
+  w.querySelector('[data-y]').onclick=()=>{w.remove();r(true)};w.querySelector('[data-n]').onclick=()=>{w.remove();r(false)}})}
+
+/* 비밀번호 두 번 넣기 창 */
+A.ask=function(what){const c=A.cfg();return new Promise(done=>{
+  const w=modal('<div class="alk-top"><button class="alk-x" data-no>닫기</button></div><h3>🔐 관리자 확인</h3><div class="alk-note"><b>'+esc(A.o.name)+'</b>'+(what?' · '+esc(what):'')+'<br>관리자만 쓰는 기능입니다. 관리자 비밀번호를 <b>두 번</b> 넣어 주세요.</div>'+
+   (A.bioOn()?'<button class="alk-b b" id="alkBio" style="width:100%;margin:10px 0 2px;font-size:19px">👆 지문으로 열기</button><div class="alk-note" style="text-align:center">또는 아래에 비밀번호를 두 번 넣으세요</div>':'')+
+   '<label>관리자 비밀번호<input id="alkP1" type="password" autocomplete="current-password"></label><label>한 번 더<input id="alkP2" type="password" autocomplete="off"></label>'+
+   '<label style="font-size:14px"><input type="checkbox" id="alkSee"> 비밀번호 보기</label><div class="alk-msg" id="alkMsg"></div>'+
+   '<div class="alk-row"><button class="alk-b" id="alkGo">🔓 들어가기</button><button class="alk-b g" data-no>닫기</button></div>');
+  const q=s=>w.querySelector(s),p1=q('#alkP1'),p2=q('#alkP2'),msg=q('#alkMsg'),go=q('#alkGo');let tm=0;
+  const end=v=>{clearInterval(tm);w.remove();done(v)};
+  w.querySelectorAll('[data-no]').forEach(b=>b.onclick=()=>end(false));
+  q('#alkSee').onchange=e=>{p1.type=p2.type=e.target.checked?'text':'password'};
+  const tick=()=>{const L=A.lockLeft();if(L>0){const s=Math.ceil(L/1000);msg.textContent=(A.botLeft()>0?'⛔ 사람이 할 수 없는 빠르기로 계속 시도해 기계 접근으로 보고 막았습니다. ':'⛔ 비밀번호를 '+c.n+'번 틀려 ')+Math.floor(s/60)+'분 '+(s%60)+'초 동안 넣을 수 없습니다';p1.disabled=p2.disabled=go.disabled=true}
+    else if(go.disabled&&go.textContent!=='확인 중…'){msg.textContent='';p1.disabled=p2.disabled=go.disabled=false}};
+  tick();tm=setInterval(tick,1000);
+  const ok=()=>{A.failS({});ss('unlk',c.h);end(true);offerBio()};
+  const bb=q('#alkBio');if(bb){const bio=async()=>{if(A.lockLeft()>0)return;bb.disabled=true;const r=await A.bioAsk(false);bb.disabled=false;if(r.ok){A.failS({});ss('unlk',c.h);end(true);return}if(r.m&&r.m!=='cancel')msg.textContent='지문으로 열지 못했습니다: '+r.m+' (비밀번호로 열어 주세요)'};bb.onclick=bio;setTimeout(bio,300)}
+  else setTimeout(()=>{if(!p1.disabled)p1.focus()},60);
+  const tryGo=async()=>{if(A.lockLeft()>0)return;if(A.rate('pw',5,30)>0){tick();return}const a=p1.value,b=p2.value;if(!a||!b){msg.textContent='두 칸 모두 넣어 주세요';return}
+    go.disabled=true;go.textContent='확인 중…';let h='';try{h=await A.hash(a,c.s)}catch(e){}go.textContent='🔓 들어가기';go.disabled=false;
+    if(a===b&&h===c.h){ok();return}
+    const f=A.failG();f.n=(f.n||0)+1;p1.value=p2.value='';
+    if(f.n>=c.n){f.n=0;f.until=Date.now()+c.m*60000;A.failS(f);tick()}
+    else{A.failS(f);msg.textContent=(a!==b?'두 칸의 비밀번호가 서로 다릅니다':'비밀번호가 맞지 않습니다')+' ('+f.n+'/'+c.n+'번 틀림, '+c.n+'번 틀리면 '+c.m+'분 동안 막힘)';p1.focus()}};
+  go.onclick=tryGo;p2.onkeydown=e=>{if(e.key==='Enter')tryGo()};p1.onkeydown=e=>{if(e.key==='Enter')p2.focus()}})};
+async function offerBio(){setTimeout(async()=>{const c=A.cfg();if(!c||A.bioOn()||lg('bioAsked','')===c.h||!(await A.bioCan()))return;ls('bioAsked',c.h);
+  if(await confirmBox('👆 지문으로 열기','다음부터 이 기기에서는 비밀번호 두 번 대신 지문(또는 얼굴·Windows Hello)으로 관리자 기능을 열까요?<br>나중에 [🔐 관리자 비밀번호]에서 켜고 끌 수 있습니다.','지문으로 열기 켜기'))A.bioEnroll()},500)}
+
+/* 관리자 기능 앞에서 부름 */
+A.need=async function(what){if(A.botLeft()>0){botScreen();return false}if(A.ok())return true;return A.ask(what)};
+
+/* 🔐 관리자 비밀번호 설정 창 */
+A.open=async function(){const c=A.cfg();if(c&&!(await A.need('관리자 비밀번호 설정')))return;
+  const n=c?c.n:5,m=c?c.m:10,opt=(a,b,v,u)=>{let h='';for(let i=a;i<=b;i++)h+='<option value="'+i+'"'+(i===v?' selected':'')+'>'+i+u+'</option>';return h};
+  const w=modal('<div class="alk-top"><button class="alk-x" data-no>닫기</button></div><h3>🔐 관리자 비밀번호</h3>'+
+   '<div class="alk-note">'+esc(A.o.name)+'의 관리자 기능('+A.W+' 표시가 붙은 단추)은 이 비밀번호를 <b>두 번</b> 넣어야 열립니다. 정해 둔 횟수만큼 틀리면 정해 둔 시간 동안 아무도 넣을 수 없습니다.'+
+   (A.o.shared?'<br>이 비밀번호는 이 프로그램을 쓰는 <b>모든 기기에 함께</b> 걸립니다. 직원은 평소 일(찾기·기록)은 그대로 하고, '+A.W+' 관리자 기능만 막힙니다.':'')+
+   '<br>사람이 할 수 없는 빠르기(1초에 수십 번, 1분에 수백 번)로 시도하면 기계 접근으로 보고 그 기기를 60분 동안 막습니다.<br><b style="color:#c0392b">비밀번호를 잊으면 관리자 기능을 쓸 수 없습니다. 종이에 적어 안전한 곳에 두십시오.</b></div>'+
+   '<div style="margin:8px 0">지금: <b>'+(c?'켜짐 ('+c.n+'번 틀리면 '+c.m+'분 막힘)':'꺼짐 (아직 정하지 않음)')+'</b></div>'+
+   '<label>'+(c?'새 비밀번호 (횟수·시간만 바꾸려면 비워 두기)':'새 비밀번호 (4자 이상)')+'<input id="alkN1" type="password" autocomplete="new-password"></label>'+
+   '<label>새 비밀번호 한 번 더<input id="alkN2" type="password" autocomplete="new-password"></label><label style="font-size:14px"><input type="checkbox" id="alkSee2"> 비밀번호 보기</label>'+
+   '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px"><label style="margin:0">틀린 횟수 <select id="alkN">'+opt(1,10,n,'번')+'</select></label><span>틀리면</span><label style="margin:0">잠금 시간 <select id="alkM">'+opt(1,10,m,'분')+'</select></label><span>동안 들어올 수 없음</span></div>'+
+   (c?'<div class="alk-warn"><b>👆 이 기기에서 지문으로 열기</b>: 지금 <b>'+(A.bioOn()?'켜짐':'꺼짐')+'</b><br>켜 두면 이 기기에서는 비밀번호 두 번 대신 지문(또는 얼굴·Windows Hello)으로 열립니다. 지문은 기기 안에만 있고 이 프로그램으로 오지 않습니다. 비밀번호를 바꾸면 다시 켜야 합니다.<div class="alk-row">'+(A.bioOn()?'<button class="alk-b g" id="alkBioOff">지문으로 열기 끄기</button>':'<button class="alk-b b" id="alkBioOn">👆 지문으로 열기 켜기</button>')+'</div></div>':'')+
+   '<div class="alk-row"><button class="alk-b" id="alkSave">💾 저장</button>'+(c?'<button class="alk-b g" id="alkOff">비밀번호 끄기</button>':'')+'<button class="alk-b g" data-no>닫기</button></div>');
+  const q=s=>w.querySelector(s);w.querySelectorAll('[data-no]').forEach(b=>b.onclick=()=>w.remove());
+  q('#alkSee2').onchange=e=>{q('#alkN1').type=q('#alkN2').type=e.target.checked?'text':'password'};
+  if(q('#alkBioOn'))q('#alkBioOn').onclick=async()=>{if(await A.bioEnroll()){w.remove();A.open()}};
+  if(q('#alkBioOff'))q('#alkBioOff').onclick=()=>{A.bioS(null);toast('이 기기에서 지문으로 열기를 껐습니다',7000);w.remove();A.open()};
+  q('#alkSave').onclick=async()=>{const p1=q('#alkN1').value,p2=q('#alkN2').value,N=+q('#alkN').value,M=+q('#alkM').value;
+    if(!c&&p1.length<4){toast('새 비밀번호를 4자 이상 넣어 주세요',6000);return}if(p1&&p1.length<4){toast('새 비밀번호는 4자 이상입니다',6000);return}
+    if(p1!==p2){toast('새 비밀번호 두 칸이 서로 다릅니다',6000);return}
+    const x=Object.assign({},c||{});if(p1){x.s=b64(rnd(16));x.h=await A.hash(p1,x.s)}x.n=N;x.m=M;x.at=new Date().toISOString();
+    try{await A.o.put(x)}catch(e){toast('저장하지 못했습니다: '+(e&&e.message||e),9000);return}
+    ss('unlk',x.h);A.failS({});w.remove();toast('✔ 관리자 비밀번호를 저장했습니다 ('+N+'번 틀리면 '+M+'분 막힘). '+A.W+' 관리자 기능은 이제 두 번 넣어야 열립니다',10000);if(p1&&!c)offerBio()};
+  if(q('#alkOff'))q('#alkOff').onclick=async()=>{if(!(await confirmBox('비밀번호 끄기','관리자 비밀번호를 끌까요? 그러면 누구나 '+A.W+' 관리자 기능을 쓸 수 있습니다.','끄기')))return;
+    try{await A.o.put(null)}catch(e){toast('저장하지 못했습니다',8000);return}A.bioS(null);w.remove();toast('관리자 비밀번호를 껐습니다',8000)}};
+
+A.init=function(o){A.o=Object.assign({name:'프로그램',ns:'app',shared:false},o);if(document.body)A.botCheck();else document.addEventListener('DOMContentLoaded',A.botCheck);return A};
+root.ADMLOCK=A;
+})(typeof window!=='undefined'?window:this);
+
+</script>
+<script>
+'use strict';
+const VER='0.16';
 const ICON_V='11';
 const STANDALONE=(()=>{try{return matchMedia('(display-mode: standalone)').matches||navigator.standalone===true}catch(e){return false}})();
 let instEv=null;window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();instEv=e});
@@ -163,6 +302,7 @@ async function pull(force){
 /* 바뀐 것(op)을 받은 기록에 얹는다. 같은 op가 이미 올라가 있으면 건너뛴다.
    op 종류: item(품목), lot(수량·생산일자 한 줄), cat(분류), seed(처음 자료) / u가 있으면 되돌리기 */
 function applyOp(D,op){
+  if(op.a==='adm'){if(op.v&&(!D.adm||String(op.v.at||'')>=String(D.adm.at||'')))D.adm=op.v;return}
   if(D.log.some(x=>x.id===op.id))return;
   const by=op.by||'',t=op.t,L=(o)=>D.log.push(Object.assign({id:op.id,t,by},o));
   if(op.a==='seed'){if(D.cats.length||Object.keys(D.items).length)return;const S=JSON.parse(JSON.stringify(SEED));D.cats=S.cats;D.items=S.items;D.lots=S.lots;
@@ -200,7 +340,7 @@ async function sync(force,depth){if(!cfg.tok)return;depth=depth||0;
     st={k:'ok',t:'',at:Date.now()};
   }catch(e){st={k:'err',t:MSG[e.message]||MSG.net,code:e.message,at:st.at}}
   finally{busy=false;bar()}}
-function push(op){op.id=uid();op.t=Date.now();op.by=cfg.name||'';pend.push(op);sv('pend',pend);render();sync(true)}
+function push(op){if(!ADMLOCK.hit())return;op.id=uid();op.t=Date.now();op.by=cfg.name||'';pend.push(op);sv('pend',pend);render();sync(true)}
 function bar(){const b=$('#bar');if(!cfg.tok){b.className='err';b.textContent='처음 설정이 필요합니다';return}
   let t;if(st.k==='err')t=(st.code==='net'?'인터넷 없음':'확인 필요 (눌러 보기)')+(pend.length?' · 올릴 것 '+pend.length+'개 보관 중':'');
   else if(st.k==='ok')t='모두 맞춤 · '+new Date(st.at).toLocaleTimeString('ko-KR')+' 확인'+(pend.length?' · 올리는 중 '+pend.length:'');
@@ -320,7 +460,7 @@ function openItemEdit(iid,cid){const D=view(),it=iid?D.items[iid]:{c:cid,wh:'',s
    <label>5. 묶음 (규격·시리즈, 비워도 됨)</label><input id="eG" list="gl" autocomplete="off" value="${esc(it.g||'')}"><datalist id="gl">${gs.map(g=>`<option value="${esc(g)}">`).join('')}</datalist>
    <label>6. 비고</label><input id="eNt" autocomplete="off" value="${esc(it.note||'')}">
    <label style="display:flex;align-items:center;color:var(--ink);font-size:16px"><input type="checkbox" id="eD"${it.disc?' checked':''}>7. 단종 표시</label>
-   <div class="acts"><button class="btn green wide" id="eS">저장</button>${iid?'<button class="btn red wide" id="eX">품목 지우기 (수량 줄도 함께)</button>':''}<button class="btn gray wide" id="eB">${iid?'뒤로':'닫기'}</button></div>
+   <div class="acts"><button class="btn green wide" id="eS">저장</button>${iid?'<button class="btn red wide" id="eX">⚠ 품목 지우기 (관리자 · 수량 줄도 함께)</button>':''}<button class="btn gray wide" id="eB">${iid?'뒤로':'닫기'}</button></div>
    <details style="margin-top:12px"${it.name?' open':''}><summary style="font-size:14px;color:#555">이름·분류 바꾸기</summary>
    <label>이름 (색상명 등)</label><input id="eNm" autocomplete="off" value="${esc(it.name||'')}" placeholder="예) 스프링오크">
    <label>분류 (다른 분류로 옮길 때)</label><select id="eC">${D.cats.slice().sort((a,b)=>(a.o||0)-(b.o||0)).map(c=>`<option value="${esc(c.id)}"${c.id===it.c?' selected':''}>${esc(c.name)}</option>`).join('')}</select></details>`,()=>{
@@ -334,7 +474,7 @@ function openItemEdit(iid,cid){const D=view(),it=iid?D.items[iid]:{c:cid,wh:'',s
       if(same&&!lq)return openItem(iid);
       const nid=iid||'i'+uid();needName(()=>{if(!same)push({a:'item',i:nid,v});if(lq)push({a:'lot',l:'l'+uid(),v:{i:nid,q:+lq,d:ld,n:'',o:Date.now()}});toast('저장했습니다');if(v.c!==nav.c&&nav.c)nav.c=v.c;openItem(nid)})};
     if(iid)$('#eX').onclick=()=>{const n=lotsOf(D,iid).length;if($('#eX').dataset.ok!=='1'){$('#eX').dataset.ok='1';$('#eX').textContent='한 번 더 누르면 지웁니다'+(n?' (수량 '+n+'줄 함께)':'');return}
-      needName(()=>{push({a:'item',i:iid,v:null});toast('품목을 지웠습니다 (이력에서 되돌릴 수 있습니다)');closeS()})}})}
+      ADMLOCK.need('품목 지우기').then(ok=>ok&&needName(()=>{push({a:'item',i:iid,v:null});toast('품목을 지웠습니다 (이력에서 되돌릴 수 있습니다)');closeS()}))}})}
 function openHist(){const D=view();let f='';
   const draw=()=>{const l=D.log.filter(x=>!f||(JSON.stringify(x)+iname(D.items[x.i])).includes(f));$('#hl').innerHTML=histRows(D,l.slice(-300),'all');bindUndo(()=>openHist())};
   openS(`<h3>전체 이력 (${D.log.length}건)</h3><input id="hf" placeholder="품목번호·이름·고친 사람으로 거르기" autocomplete="off" style="font-size:16px"><div id="hl" class="hist"></div><button class="btn gray" id="hC" style="width:100%;margin-top:10px">닫기</button>`,()=>{
@@ -377,29 +517,32 @@ function flow(u){appSend(u,'flow')}
 function kakao(u){appSend(u,'kakao')}
 
 /* ---------- 설정 ---------- */
+ADMLOCK.init({name:'10번 창고 재고',ns:'ws',shared:true,toast:(t,ms)=>toast(t,ms),get:()=>{const a=view().adm;return a&&!a.off?a:null},put:v=>push({a:'adm',v:v||{off:1,at:new Date().toISOString()}})});
 function openSet(){const D=view(),cs=D.cats.slice().sort((a,b)=>(a.o||0)-(b.o||0));openS(`<h3>설정</h3>
   <label>기록할 이름 (이 휴대폰)</label><input id="tN" value="${esc(cfg.name||'')}" autocomplete="off">
   <button class="btn green" id="tS" style="width:100%;margin-top:8px">이름 저장</button>
-  <h4 style="margin:16px 0 4px">분류 (모든 휴대폰에 함께 바뀝니다)</h4>
+  <button class="btn" id="tAdm" style="width:100%;margin-top:12px;background:#2b5fa8">🔐 관리자 비밀번호 (두 번 넣기·틀린 횟수·잠금 시간·지문)</button>
+  <h4 style="margin:16px 0 4px">⚠ 분류 고치기 (관리자 · 모든 휴대폰에 함께 바뀝니다)</h4>
   ${cs.map((c,i)=>`<div style="display:flex;gap:6px;margin-bottom:6px"><input data-cn="${esc(c.id)}" value="${esc(c.name)}" style="font-size:15px;padding:7px"><button class="btn gray sm" data-up="${esc(c.id)}"${i?'':' disabled'}>▲</button><button class="btn gray sm" data-cx="${esc(c.id)}">지움</button></div>`).join('')}
   <div style="display:flex;gap:6px"><input id="tNew" placeholder="새 분류 이름" style="font-size:15px;padding:7px"><button class="btn sm" id="tAdd">추가</button></div>
   <button class="btn" id="tCS" style="width:100%;margin-top:8px">분류 이름 고친 것 저장</button>
   <div class="note">분류 지우기는 품목이 하나도 없을 때만 됩니다.</div>
   <button class="btn gray" id="tC" style="width:100%;margin-top:10px">닫기</button>
-  <details style="margin-top:14px"><summary style="font-size:14px;color:#555">관리자용: 출입증 바꾸기</summary><label>출입증 (github_pat_로 시작)</label><input id="tT" value="${esc(cfg.tok||'')}" autocomplete="off" spellcheck="false" style="font-size:14px">
+  <details style="margin-top:14px"><summary style="font-size:14px;color:#555">⚠ 관리자용: 출입증 바꾸기</summary><label>출입증 (github_pat_로 시작)</label><input id="tT" value="${esc(cfg.tok||'')}" autocomplete="off" spellcheck="false" style="font-size:14px">
   <label>기록 저장소</label><input id="tR" value="${esc(cfg.repo)}" autocomplete="off" spellcheck="false" style="font-size:14px"><button class="btn gray" id="tTS" style="width:100%;margin-top:8px">출입증 저장</button>
   <div class="note">재고 기록은 깃허브 ${esc(cfg.repo)} 저장소의 ${FILE} 파일입니다 (재고 전용 비공개 저장소). 고칠 때마다 깃허브에도 따로 기록(커밋)이 남아 이중으로 보관됩니다.</div></details>`,()=>{
-  $('#tC').onclick=closeS;
+  $('#tC').onclick=closeS;$('#tAdm').onclick=()=>ADMLOCK.open();
+  const G=(w,f)=>async(...a)=>{if(await ADMLOCK.need(w))f(...a)};
   $('#tS').onclick=()=>{const n=$('#tN').value.trim();if(!n){toast('이름을 넣어 주세요');return}cfg.name=n;sv('cfg',cfg);toast('이름을 저장했습니다');render()};
-  $('#tCS').onclick=()=>needName(()=>{let n=0;$('#sbox').querySelectorAll('[data-cn]').forEach(e=>{const c=cs.find(c=>c.id===e.dataset.cn),v=e.value.trim();if(c&&v&&v!==c.name){push({a:'cat',c:c.id,v:{name:v,note:c.note||'',o:c.o||0}});n++}});toast(n?'분류 이름을 고쳤습니다':'바뀐 것이 없습니다');openSet()});
-  $('#tAdd').onclick=()=>{const v=$('#tNew').value.trim();if(!v){toast('새 분류 이름을 넣어 주세요');return}needName(()=>{push({a:'cat',c:'c'+uid(),v:{name:v,note:'',o:(cs.length?Math.max(...cs.map(c=>c.o||0)):0)+1}});toast('분류을 추가했습니다');openSet()})};
-  $('#sbox').querySelectorAll('[data-up]').forEach(b=>b.onclick=()=>{const i=cs.findIndex(c=>c.id===b.dataset.up);if(i<1)return;needName(()=>{
+  $('#tCS').onclick=G('분류 이름 고치기',()=>needName(()=>{let n=0;$('#sbox').querySelectorAll('[data-cn]').forEach(e=>{const c=cs.find(c=>c.id===e.dataset.cn),v=e.value.trim();if(c&&v&&v!==c.name){push({a:'cat',c:c.id,v:{name:v,note:c.note||'',o:c.o||0}});n++}});toast(n?'분류 이름을 고쳤습니다':'바뀐 것이 없습니다');openSet()}));
+  $('#tAdd').onclick=G('분류 추가',()=>{const v=$('#tNew').value.trim();if(!v){toast('새 분류 이름을 넣어 주세요');return}needName(()=>{push({a:'cat',c:'c'+uid(),v:{name:v,note:'',o:(cs.length?Math.max(...cs.map(c=>c.o||0)):0)+1}});toast('분류을 추가했습니다');openSet()})});
+  $('#sbox').querySelectorAll('[data-up]').forEach(b=>b.onclick=G('분류 순서 바꾸기',()=>{const i=cs.findIndex(c=>c.id===b.dataset.up);if(i<1)return;needName(()=>{
     cs.forEach((c,j)=>{const want=j===i?i-1:j===i-1?i:j;if((c.o||0)!==want||true){}});
     const a=cs[i-1],b2=cs[i];[[b2,i-1],[a,i]].forEach(([c,o])=>push({a:'cat',c:c.id,v:{name:c.name,note:c.note||'',o}}));
-    cs.forEach((c,j)=>{if(j!==i&&j!==i-1&&(c.o||0)!==j)push({a:'cat',c:c.id,v:{name:c.name,note:c.note||'',o:j}})});openSet()})});
-  $('#sbox').querySelectorAll('[data-cx]').forEach(b=>b.onclick=()=>{const c=cs.find(c=>c.id===b.dataset.cx);if(itemsOf(D,c.id).length){toast('품목이 남아 있는 분류은 지울 수 없습니다. 품목을 먼저 옮기거나 지워 주세요',4500);return}
-    needName(()=>{push({a:'cat',c:c.id,v:null});toast('분류을 지웠습니다');openSet()})});
-  $('#tTS').onclick=()=>{const t=$('#tT').value.trim(),r=$('#tR').value.trim()||REPO_DEF;if(!t)return;cfg.tok=t;cfg.repo=r;sv('cfg',cfg);sha='';etag='';data=null;sv('cache',null);closeS();render();sync(true)}})}
+    cs.forEach((c,j)=>{if(j!==i&&j!==i-1&&(c.o||0)!==j)push({a:'cat',c:c.id,v:{name:c.name,note:c.note||'',o:j}})});openSet()})}));
+  $('#sbox').querySelectorAll('[data-cx]').forEach(b=>b.onclick=G('분류 지우기',()=>{const c=cs.find(c=>c.id===b.dataset.cx);if(itemsOf(D,c.id).length){toast('품목이 남아 있는 분류은 지울 수 없습니다. 품목을 먼저 옮기거나 지워 주세요',4500);return}
+    needName(()=>{push({a:'cat',c:c.id,v:null});toast('분류을 지웠습니다');openSet()})}));
+  $('#tTS').onclick=G('출입증 바꾸기',()=>{const t=$('#tT').value.trim(),r=$('#tR').value.trim()||REPO_DEF;if(!t)return;cfg.tok=t;cfg.repo=r;sv('cfg',cfg);sha='';etag='';data=null;sv('cache',null);closeS();render();sync(true)})})}
 
 /* ---------- 처음 설정 (관리자 한 번) ---------- */
 const REPO_URL='https://github.com/new?name=stock-box&visibility=private&description='+encodeURIComponent('창고 재고 기록 (비공개)');
