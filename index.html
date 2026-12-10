@@ -322,7 +322,8 @@ root.ADMLOCK=A;
 </script>
 <script>
 'use strict';
-const VER='0.18';  // 0.18 (2026-12-10): 비밀번호 창·설정 창에 [👆 지문 추가]  // 0.17 (2026-12-10): 비밀번호 칸 저장·자동 채움·복사 붙여넣기 막기, 관리자 기능은 들어갈 때마다 (지침 49)
+const VER='0.19';  // 0.19 (2026-12-10): 고친 이력 시각 초까지, [↶ 직전 취소], 이력 어느 줄에서든 [↶ 이 고침 전으로 되돌리기](그 뒤 고침까지 한꺼번에), 되돌림 [↷ 다시 하기] (지침 50)
+//  // 0.18 (2026-12-10): 비밀번호 창·설정 창에 [👆 지문 추가]  // 0.17 (2026-12-10): 비밀번호 칸 저장·자동 채움·복사 붙여넣기 막기, 관리자 기능은 들어갈 때마다 (지침 49)
 const ICON_V='11';
 const STANDALONE=(()=>{try{return matchMedia('(display-mode: standalone)').matches||navigator.standalone===true}catch(e){return false}})();
 let instEv=null;window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();instEv=e});
@@ -335,6 +336,7 @@ function ld(k,d){try{const v=localStorage.getItem(LS+k);return v==null?d:JSON.pa
 function sv(k,v){try{localStorage.setItem(LS+k,JSON.stringify(v))}catch(e){}}
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function toast(t,ms){const e=$('#toast');e.textContent=t;e.style.display='block';clearTimeout(toast.t);toast.t=setTimeout(()=>e.style.display='none',ms||2800)}
+function hms(t){if(!t)return '';const d=new Date(t),p=n=>String(n).padStart(2,'0'),h=d.getHours();return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())+' '+(h<12?'오전 ':'오후 ')+p(h%12||12)+'시 '+p(d.getMinutes())+'분 '+p(d.getSeconds())+'초'}
 function hm(t){if(!t)return '';const d=new Date(t);return (d.getMonth()+1)+'/'+d.getDate()+' '+String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0')}
 function blank(){return {v:1,cats:[],items:{},lots:{},log:[]}}
 function uid(){return Date.now().toString(36)+Math.random().toString(36).slice(2,8)}
@@ -381,7 +383,7 @@ async function pull(force){
 function applyOp(D,op){
   if(op.a==='adm'){if(op.v&&(!D.adm||String(op.v.at||'')>=String(D.adm.at||'')))D.adm=op.v;return}
   if(D.log.some(x=>x.id===op.id))return;
-  const by=op.by||'',t=op.t,L=(o)=>D.log.push(Object.assign({id:op.id,t,by},o));
+  const by=op.by||'',t=op.t,L=(o)=>D.log.push(Object.assign({id:op.id,t,by},op.ut?{ut:op.ut,un:op.un,us:op.us,bid:op.bid}:{},o));
   if(op.a==='seed'){if(D.cats.length||Object.keys(D.items).length)return;const S=JSON.parse(JSON.stringify(SEED));D.cats=S.cats;D.items=S.items;D.lots=S.lots;
     L({k:'seed',act:'seed',key:'',n:Object.keys(S.items).length+'개 품목, '+Object.keys(S.lots).length+'줄'});return}
   if(op.a==='seedcat'){const c=D.cats.find(c=>c.id===op.c);if(!c||Object.values(D.items).some(it=>it.c===op.c))return;let ni=0,nl=0;
@@ -467,9 +469,9 @@ function openAddCat(){const D=view();openS(`<h3>새 분류 추가</h3><label>분
   <div class="acts"><button class="btn green wide" id="aS">추가</button><button class="btn gray wide" id="aC">닫기</button></div><div class="note">분류 이름 바꾸기·순서·지우기는 [설정]에서 합니다.</div>`,()=>{setTimeout(()=>{const e=$('#aN');e&&e.focus()},80);$('#aC').onclick=closeS;
   $('#aS').onclick=()=>{const v=$('#aN').value.trim();if(!v){toast('분류 이름을 넣어 주세요');return}if(D.cats.some(c=>c.name===v)){toast('같은 이름의 분류가 이미 있습니다');return}
     needName(()=>{const id='c'+uid();push({a:'cat',c:id,v:{name:v,note:$('#aT').value.trim(),o:(D.cats.length?Math.max(...D.cats.map(c=>c.o||0)):0)+1}});closeS();nav.c=id;render();toast('분류를 추가했습니다. [+ 이 분류에 품목 추가]로 품목을 넣어 주세요',4000)})}})}
-function footHtml(){return '<div class="foot"><button class="btn gray" id="bHist">전체 이력 보기</button><button class="btn gray" id="bCsv">엑셀로 받기</button><button class="btn gray" id="bShare">주소 나눠 주기</button><button class="btn gray" id="bSet">설정</button></div>'+
+function footHtml(){return '<div class="foot"><button class="btn" id="bUndoLast" style="background:#b3541e;color:#fff" data-tip="바로 전에 누군가 넣거나 고치거나 지운 것 하나를 취소합니다. 취소한 것도 이력에 남고 [📜 고친 이력]에서 [↷ 다시 하기]로 다시 돌릴 수 있습니다.">↶ 직전 취소</button><button class="btn gray" id="bHist" data-tip="누가·언제(초까지)·무엇을 넣고 고치고 지웠는지, 바뀌기 전 → 바뀐 뒤를 모두 봅니다. 줄마다 [이것만 되돌리기], [↶ 이 고침 전으로 되돌리기](그 뒤 고침까지 한꺼번에)가 있습니다.">📜 고친 이력</button><button class="btn gray" id="bCsv">엑셀로 받기</button><button class="btn gray" id="bShare">주소 나눠 주기</button><button class="btn gray" id="bSet">설정</button></div>'+
   `<div class="note">분류을 누르면 품목이 나옵니다. 위 칸에 번호·이름·생산일자(예: 260916)를 치면 모든 분류에서 찾습니다.<br>모든 고침·지움은 누가 언제 했는지 이력에 남고, 되돌릴 수 있습니다.<br>기록하는 사람: ${esc(cfg.name||'아직 이름 없음')} · ver ${VER}</div>`}
-function bindFoot(){$('#bHist').onclick=()=>openHist();$('#bShare').onclick=openShare;$('#bSet').onclick=openSet;$('#bCsv').onclick=csv}
+function bindFoot(){$('#bHist').onclick=()=>openHist();$('#bUndoLast').onclick=()=>undoLast(()=>render());$('#bShare').onclick=openShare;$('#bSet').onclick=openSet;$('#bCsv').onclick=csv}
 function bindItems(){$('#main').querySelectorAll('.it').forEach(e=>e.onclick=()=>openItem(e.dataset.i))}
 $('#q').addEventListener('input',()=>{clearTimeout(render.qt);render.qt=setTimeout(render,200)});
 
@@ -486,20 +488,52 @@ function needName(fn){if(cfg.name){fn();return}
   openS(`<h3>기록할 이름</h3><div class="note" style="margin-top:0">누가 고쳤는지 이력에 남기려고 한 번만 받습니다. 이 휴대폰에 기억합니다.</div><input id="nN" autocomplete="off" placeholder="예) 김기사"><div class="acts"><button class="btn green wide" id="nOk">확인</button><button class="btn gray wide" id="nC">취소</button></div>`,()=>{
     setTimeout(()=>{const e=$('#nN');e&&e.focus()},80);$('#nC').onclick=closeS;$('#nOk').onclick=()=>{const n=$('#nN').value.trim();if(!n){toast('이름을 넣어 주세요');return}cfg.name=n;sv('cfg',cfg);closeS();fn()}})}
 
-function histRows(D,list,withUndo){if(!list.length)return '<div class="hi w">아직 기록이 없습니다</div>';
+/* 0.19 지침 50: 되돌려진 고침 알아보기 (한 줄 되돌림 u, 한꺼번에 되돌림 ut~t) */
+function undoneSet(D){const S=new Set();for(let i=D.log.length-1;i>=0;i--){const y=D.log[i];if(S.has(y.id))continue;if(y.u)S.add(y.u);(y.us||[]).forEach(id=>S.add(id))}return S}
+function isUndo(x){return x.act==='undo'||!!x.u||!!x.ut}
+function histRows(D,list,withUndo){if(!list.length)return '<div class="hi w">아직 기록이 없습니다</div>';const U=undoneSet(D);
   return list.slice().reverse().map(x=>{const nm={add:'넣음',edit:'고침',del:'지움',undo:'되돌림',seed:'처음 자료'}[x.act]||x.act;let body;
     if(x.k==='seed')body=esc(x.n||'');
     else if(x.k==='cat')body='분류 '+esc(x.from?x.from.name:'없음')+' → <b>'+esc(x.to?x.to.name:'없음')+'</b>';
     else if(x.k==='item')body='품목 '+esc(itxt(x.from))+' → <b>'+esc(itxt(x.to))+'</b>'+(x.from&&x.from._lots&&!x.to?' (수량 '+Object.keys(x.from._lots).length+'줄 함께 지움)':'')+(x.from&&x.to&&x.from.c!==x.to.c?' (분류 '+esc(catName(D,x.from.c))+' → '+esc(catName(D,x.to.c))+')':'');
     else{const it=D.items[x.i];body=(withUndo==='all'?'<b>'+esc(iname(it))+'</b> ':'')+esc(ltxt(x.from))+' → <b>'+esc(ltxt(x.to))+'</b>'}
-    const u=withUndo&&x.k!=='seed'?`<button data-u="${esc(x.id)}">이 전으로 되돌리기</button>`:'';
-    return `<div class="hi"><span class="tag t-${x.act}">${nm}</span>${body}<br><span class="w">${hm(x.t)} · ${esc(x.by||'이름 없음')}</span>${u}</div>`}).join('')}
+    const off=U.has(x.id);
+    let u='';if(withUndo&&x.k!=='seed'){
+      if(!isUndo(x)&&!off)u=`<button data-u="${esc(x.id)}">이것만 되돌리기</button>`+(withUndo==='all'?` <button data-tp="${esc(x.id)}" style="background:#b3541e;color:#fff">↶ 이 고침 전으로 되돌리기</button>`:'');
+      else if(isUndo(x)&&!off)u=`<button data-re="${esc(x.id)}" style="background:#2e7d32;color:#fff">↷ 다시 하기</button>`}
+    return `<div class="hi"${off?' style="opacity:.55"':''}><span class="tag t-${x.act}">${nm}</span>${body}${off?' <span class="w">(되돌려짐)</span>':''}${x.ut?' <span class="w">('+esc(x.un||'')+' 전으로 한꺼번에)</span>':''}<br><span class="w">${hms(x.t)} · ${esc(x.by||'이름 없음')}</span>${u}</div>`}).join('')}
+/* 한 기록을 그 전(from) 모습으로 돌리는 op (안 되면 글) */
+function revOp(V,x,extra){const v=x.from?JSON.parse(JSON.stringify(x.from)):null;
+  if(x.k==='lot'){if(v&&!V.items[v.i])return '품목이 지워져 있어 먼저 품목을 되돌려 주세요';return Object.assign({a:'lot',l:x.key,v},extra)}
+  if(x.k==='item')return Object.assign({a:'item',i:x.key,v},extra);
+  if(x.k==='cat'){if(!v&&Object.values(V.items).some(it=>it.c===x.key))return '품목이 남아 있는 분류은 지울 수 없습니다';return Object.assign({a:'cat',c:x.key,v},extra)}
+  return null}
+/* ↶ 직전 취소: 아직 안 되돌린 가장 최근 고침 하나 */
+function undoLast(after){const D=view(),U=undoneSet(D);const x=D.log.slice().reverse().find(x=>x.k!=='seed'&&!x.u&&!U.has(x.id));
+  if(!x){toast('취소할 고침이 없습니다');return}
+  const grp=x.bid?D.log.filter(y=>y.bid===x.bid&&!U.has(y.id)):[x];
+  const nm=x.bid?'한꺼번에 되돌림('+grp.length+'곳)':isUndo(x)?'되돌림':({add:'넣음',edit:'고침',del:'지움'}[x.act]||''),what=x.bid?(x.un||'')+' 전으로':x.k==='cat'?'분류 '+(x.to||x.from||{}).name:x.k==='item'?'품목 '+itxt(x.to||x.from):iname(D.items[x.i])+' '+ltxt(x.to||x.from);
+  if(!confirm('직전에 한 것을 취소할까요?\n\n'+hms(x.t)+' · '+(x.by||'')+'\n'+nm+': '+what+'\n\n취소한 것도 이력에 남습니다'))return;
+  needName(()=>{let n=0,msg='';grp.slice().reverse().forEach(y=>{const op=revOp(view(),y,{u:y.id});if(typeof op==='string'){msg=op;return}if(op){if(op.a==='item'&&op.v&&!op.v._lots&&y.from&&y.from._lots)op.v._lots=y.from._lots;push(op);n++}});
+    if(msg&&!n){toast(msg,4000);return}toast('직전에 한 것을 취소했습니다: '+nm+' '+what,6000);after&&after()})}
+/* ↶ 이 고침 전으로: 그 뒤에 바뀐 칸마다 가장 처음 모습(from)으로 */
+function toPoint(id,after){const D=view(),i=D.log.findIndex(x=>x.id===id);if(i<0)return;const x0=D.log[i];
+  const first=new Map(),ids=new Map();D.log.slice(i).forEach(x=>{if(x.k==='seed')return;const k=x.k+':'+x.key;if(!first.has(k))first.set(k,x);(ids.get(k)||ids.set(k,[]).get(k)).push(x.id)});
+  const cur=(x)=>x.k==='cat'?(D.cats.find(c=>c.id===x.key)||null):x.k==='item'?(D.items[x.key]||null):(D.lots[x.key]||null);
+  const L=[...first.values()].filter(x=>{const c=cur(x),f=x.from;if(x.k==='item'&&c&&f){const g=Object.assign({},f);delete g._lots;return JSON.stringify(c)!==JSON.stringify(g)}return JSON.stringify(c)!==JSON.stringify(f||null)});
+  if(!L.length){toast('그 뒤로 바뀐 것이 없습니다');return}
+  if(!confirm(hms(x0.t)+' · '+(x0.by||'')+'\n이 고침 전 모습으로 되돌립니다.\n그 뒤에 바뀐 '+L.length+'곳(분류·품목·수량 줄)이 함께 되돌아갑니다.\n되돌린 것도 이력에 남고 [↷ 다시 하기]로 다시 돌릴 수 있습니다.'))return;
+  needName(()=>{const bid='b'+uid(),ex={ut:x0.t,un:hms(x0.t),bid},ord=x=>x.from?({cat:0,item:1,lot:2}[x.k]):({lot:3,item:4,cat:5}[x.k]);
+    L.sort((a,b)=>ord(a)-ord(b));let n=0,bad=0;
+    L.forEach(x=>{const op=revOp(view(),x,Object.assign({us:ids.get(x.k+':'+x.key)},ex));if(op&&typeof op!=='string'){if(op.a==='item'&&op.v&&!op.v._lots&&x.from&&x.from._lots)op.v._lots=x.from._lots;push(op);n++}else bad++});
+    toast(n+'곳을 '+hms(x0.t)+' 전으로 되돌렸습니다'+(bad?' ('+bad+'곳은 되돌리지 못함)':''),7000);after&&after()})}
 function bindUndo(after){$('#sbox').querySelectorAll('[data-u]').forEach(b=>b.onclick=()=>{const D=view(),x=D.log.find(l=>l.id===b.dataset.u);if(!x)return;
-  needName(()=>{const v=x.from?JSON.parse(JSON.stringify(x.from)):null;
-    if(x.k==='lot'){if(v&&!view().items[v.i]){toast('품목이 지워져 있어 먼저 품목을 되돌려 주세요',4000);return}push({a:'lot',l:x.key,v,u:x.id})}
-    else if(x.k==='item')push({a:'item',i:x.key,v,u:x.id});
-    else if(x.k==='cat'){if(!v&&Object.values(view().items).some(it=>it.c===x.key)){toast('품목이 남아 있는 분류은 지울 수 없습니다',4000);return}push({a:'cat',c:x.key,v,u:x.id})}
-    toast('그 전으로 되돌렸습니다');after?after():closeS()})})}
+  needName(()=>{const op=revOp(view(),x,{u:x.id});if(typeof op==='string'){toast(op,4000);return}if(op)push(op);
+    toast('그 전으로 되돌렸습니다');after?after():closeS()})});
+  $('#sbox').querySelectorAll('[data-tp]').forEach(b=>b.onclick=()=>toPoint(b.dataset.tp,after));
+  $('#sbox').querySelectorAll('[data-re]').forEach(b=>b.onclick=()=>{const D=view(),y=D.log.find(l=>l.id===b.dataset.re);if(!y)return;
+    if(!confirm('이 되돌림을 취소하고 다시 바뀐 모습으로 돌릴까요?'))return;
+    needName(()=>{const op=revOp(view(),y,{u:y.id});if(typeof op==='string'){toast(op,4000);return}if(op){push(op);toast('다시 바뀐 모습으로 돌렸습니다')}after?after():closeS()})})}
 
 /* 품목 창: 수량 줄 목록 + 이력 */
 function openItem(iid){const D=view(),it=D.items[iid];if(!it){closeS();render();return}
@@ -554,8 +588,8 @@ function openItemEdit(iid,cid){const D=view(),it=iid?D.items[iid]:{c:cid,wh:'',s
       ADMLOCK.need('품목 지우기').then(ok=>ok&&needName(()=>{push({a:'item',i:iid,v:null});toast('품목을 지웠습니다 (이력에서 되돌릴 수 있습니다)');closeS()}))}})}
 function openHist(){const D=view();let f='';
   const draw=()=>{const l=D.log.filter(x=>!f||(JSON.stringify(x)+iname(D.items[x.i])).includes(f));$('#hl').innerHTML=histRows(D,l.slice(-300),'all');bindUndo(()=>openHist())};
-  openS(`<h3>전체 이력 (${D.log.length}건)</h3><input id="hf" placeholder="품목번호·이름·고친 사람으로 거르기" autocomplete="off" style="font-size:16px"><div id="hl" class="hist"></div><button class="btn gray" id="hC" style="width:100%;margin-top:10px">닫기</button>`,()=>{
-    $('#hC').onclick=closeS;$('#hf').oninput=e=>{f=e.target.value.trim();draw()};draw()})}
+  openS(`<div style="display:flex;gap:6px;align-items:center"><h3 style="flex:1;margin:0">📜 고친 이력 (${D.log.length}건)</h3><button class="btn gray" id="hC0">닫기 ✕</button></div><div class="note">누가·언제(초까지)·무엇을, 바뀌기 전 → 바뀐 뒤(굵게). [↶ 이 고침 전으로 되돌리기]는 그 고침과 그 뒤 고침을 한꺼번에 되돌립니다. 되돌린 것도 남습니다.</div><button class="btn" id="hU" style="width:100%;margin:6px 0;background:#b3541e;color:#fff">↶ 직전 취소</button><input id="hf" placeholder="품목번호·이름·고친 사람으로 거르기" autocomplete="off" style="font-size:16px"><div id="hl" class="hist"></div><button class="btn gray" id="hC" style="width:100%;margin-top:10px">닫기</button>`,()=>{
+    $('#hC').onclick=closeS;$('#hC0').onclick=closeS;$('#hU').onclick=()=>undoLast(()=>openHist());$('#hf').oninput=e=>{f=e.target.value.trim();draw()};draw()})}
 
 /* 엑셀(CSV)로 받기 */
 function csv(){const D=view(),q=s=>'"'+String(s==null?'':s).replace(/"/g,'""')+'"';let rows=[['창고 번호','렉 번호','품목 넘버','생산일자','수량','묶음','품목 비고','단종','이름','분류','줄 비고']];
