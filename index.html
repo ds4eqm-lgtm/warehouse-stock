@@ -180,9 +180,10 @@ function fields(root){return Array.prototype.filter.call(root.querySelectorAll('
   if(/^(hidden|file|button|submit|reset|search|image|range|color)$/.test(ty))return false;if(e.disabled||e.readOnly)return false;
   var k=(e.id||'')+' '+(e.name||'')+' '+(e.placeholder||'');if(/search|srch|find|filter|찾기|검색|거르기/i.test(k))return false;return true})}
 function val(e){if(e.type==='checkbox'||e.type==='radio')return e.checked?'1':'0';if(e.tagName==='SELECT'){return e.multiple?Array.prototype.map.call(e.selectedOptions,function(o){return o.value}).join(','):e.value}return e.value}
-function show(e,v){if(e.type==='checkbox'||e.type==='radio')return v==='1'?'켬':'끔';if(e.type==='password')return '●●●';
+function show(e,v){if(e.type==='checkbox'||e.type==='radio')return v==='1'?'켬':'끔';if(e.type==='password'||/(^|\s)alk-pw(\s|$)/.test(e.className||''))return '●●●';
   if(e.tagName==='SELECT'){for(var i=0;i<e.options.length;i++)if(e.options[i].value===v)return e.options[i].text}v=String(v);return v===''?'(빈 칸)':(v.length>18?v.slice(0,18)+'…':v)}
-function snap(){var a=document.querySelectorAll('input,select,textarea');for(var i=0;i<a.length;i++)if(!base.has(a[i]))base.set(a[i],val(a[i]))}
+var seenV=new WeakMap();/* 숨었다가 다시 보이는 창(같은 칸을 다시 쓰는 창)은 다시 보일 때의 값을 처음 값으로 삼음 */
+function snap(){var a=document.querySelectorAll('input,select,textarea');for(var i=0;i<a.length;i++){var e=a[i],v=e.getClientRects().length>0;if(!base.has(e)||(v&&!seenV.get(e)))base.set(e,val(e));seenV.set(e,v)}}
 ['pointerdown','mousedown','touchstart','keydown','focusin'].forEach(function(t){document.addEventListener(t,snap,true)});
 function label(e){var t='';if(e.id){var l=document.querySelector('label[for="'+(window.CSS&&CSS.escape?CSS.escape(e.id):e.id)+'"]');if(l)t=txt(l)}
   if(!t){var p=e.closest('label');if(p){var c=p.cloneNode(true);Array.prototype.forEach.call(c.querySelectorAll('input,select,textarea,button'),function(x){x.remove()});t=txt(c)}}
