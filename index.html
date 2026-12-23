@@ -198,7 +198,7 @@ function rootOf(el){var e=el.parentElement,fw=null,sv=null;while(e&&e!==document
   if(!sv)sv=findSave(e);if(sv&&!fw&&fields(e).length)fw=e;if(bnd(e))return sv?{root:e,save:sv}:null;e=e.parentElement}return fw&&sv?{root:fw,save:sv}:null}
 function rootsIn(c){var r=[],seen=[],bs=c.querySelectorAll('button,input[type=button],input[type=submit],[role=button],a.btn');for(var i=0;i<bs.length;i++){if(!isSave(bs[i])||!vis(bs[i])||bs[i].closest('.sw-bg'))continue;var o=rootOf(bs[i]);if(o&&seen.indexOf(o.root)<0&&(c===document.body||c.contains(o.root))){seen.push(o.root);if(changed(o.root).length)r.push(o)}}return r}
 function topDirty(){var r=rootsIn(document.body);return r.length?r[r.length-1]:null}
-function redo(fn){pass=true;try{fn()}finally{pass=false}}
+function redo(fn){pass=true;try{fn()}finally{pass=false;setTimeout(snap,50)}}
 function ask(o,doClose){if(shown)return;var ch=changed(o.root);if(!ch.length){redo(doClose);return}shown=true;
   var w=document.createElement('div');w.className='sw-bg';w.setAttribute('style','position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:2147483600;display:flex;align-items:center;justify-content:center;font-family:inherit');
   var list=ch.slice(0,12).map(function(c){return '· '+esc(label(c.e))+' ('+esc(show(c.e,c.b))+' → '+esc(show(c.e,c.v))+')'}).join('<br>')+(ch.length>12?'<br>· 그 밖에 '+(ch.length-12)+'가지':'');
@@ -214,6 +214,7 @@ function ask(o,doClose){if(shown)return;var ch=changed(o.root);if(!ch.length){re
       setTimeout(function(){if(!o.root.isConnected||!vis(o.root)||!vis(cb))return;if(changed(o.root).length&&!cb.isConnected)return;redo(doClose)},700)}});
   var f=w.querySelector('[data-k=save]');f&&f.focus()}
 function esc(s){return String(s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
+document.addEventListener('click',function(){setTimeout(snap,60)});
 document.addEventListener('click',function(e){if(pass||shown||e.target.closest&&e.target.closest('.sw-bg'))return;var t=e.target;
   var b=t.closest&&t.closest('button,input[type=button],input[type=submit],[role=button],a');
   if(b&&isSave(b)){var o0=rootOf(b);if(o0)setTimeout(function(){fields(o0.root).forEach(function(f){base.set(f,val(f))})},0);return}
